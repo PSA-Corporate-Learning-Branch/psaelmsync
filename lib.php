@@ -28,6 +28,66 @@ global $CFG;
 require_once($CFG->libdir . '/filelib.php');
 
 /**
+ * Find a user by email address, ignoring letter case.
+ *
+ * Postgres compares text case-sensitively, so an exact match misses an account whose stored email
+ * differs only in case (MariaDB's collation used to match it).
+ *
+ * @param string $email The email address to look for.
+ * @return stdClass|false The first matching user record, or false.
+ */
+function local_psaelmsync_find_user_by_email($email) {
+    global $DB;
+    return $DB->get_record_select(
+        'user',
+        $DB->sql_equal('email', ':email', false),
+        ['email' => $email],
+        '*',
+        IGNORE_MULTIPLE
+    );
+}
+
+/**
+ * Link an OAuth 2 account to each sign-in service, so the user's first sign-in finds it.
+ *
+ * On a first sign-in, auth_oauth2 looks for a linked login by username, then for an account with the same email using
+ * an exact comparison. Our accounts keep ELM's mixed-case email while the identity provider sends it in lower case, so
+ * on Postgres the email match fails and Moodle stops with "A user already exists on this site with this username"
+ * (MariaDB's collation used to ignore the case). A linked login made here is found by username instead.
+ *
+ * Links only an account whose username is its lower-cased email (as create_user() makes them), on each enabled issuer
+ * shown for login, and never a username already linked to any account on that issuer. Safe to call repeatedly.
+ *
+ * @param stdClass $user The user record (id, auth, username, email, deleted, suspended).
+ * @return int The number of linked logins created.
+ */
+function local_psaelmsync_link_oauth2_login($user) {
+    if (empty($user->id) || $user->auth !== 'oauth2' || !empty($user->deleted) || !is_enabled_auth('oauth2')) {
+        return 0;
+    }
+    $email = core_text::strtolower(trim($user->email));
+    if ($email === '' || $user->username !== $email) {
+        return 0;
+    }
+    $created = 0;
+    foreach (\core\oauth2\api::get_all_issuers(true) as $issuer) {
+        if (!$issuer->is_available_for_login()
+                || \auth_oauth2\linked_login::has_existing_issuer_match($issuer, $user->username)) {
+            continue;
+        }
+        try {
+            \auth_oauth2\api::link_login(['username' => $user->username, 'email' => $email], $issuer, $user->id, true);
+            $created++;
+        } catch (\moodle_exception $e) {
+            // Not fatal for the enrolment: the user can still be linked by hand (or by the admin CLI).
+            debugging('local_psaelmsync: could not link user ' . $user->id . ' to OAuth 2 issuer ' .
+                $issuer->get('id') . ': ' . $e->errorcode, DEBUG_DEVELOPER);
+        }
+    }
+    return $created;
+}
+
+/**
  * Check if a given ELM course ID is on the ignore list.
  *
  * @param int|string $elmcourseid The COURSE_IDENTIFIER value to check.
@@ -265,7 +325,7 @@ function process_enrolment_record($record) {
             // Do an additional lookup at this point to see if the provided
             // email exists and if it does send that account info along as
             // well as the issue is likely a GUID change.
-            if ($useremaillookup = $DB->get_record('user', ['email' => $useremail], '*')) {
+            if ($useremaillookup = local_psaelmsync_find_user_by_email($useremail)) {
                 $errormessage = 'User email is associated with another profile.';
                 $errormessage .= 'https://learning.gww.gov.bc.ca/user/view.php?id='
                     . $useremaillookup->id . '';
@@ -319,7 +379,7 @@ function process_enrolment_record($record) {
     // with this CData record. If it is not then we notify admins and error out.
     if (strtolower($user->email) != strtolower($useremail)) {
         // Check if another user already has the new email address.
-        $useremailcheck = $DB->get_record('user', ['email' => $useremail]);
+        $useremailcheck = local_psaelmsync_find_user_by_email($useremail);
 
         // We base usernames on email addresses, so we want to be double-sure
         // and also check to ensure that the username does not exist.
@@ -415,6 +475,9 @@ function process_enrolment_record($record) {
     }
 
     if ($enrolmentstatus == 'Enrol') {
+        // Make sure the learner's first sign-in finds this account, including one made before accounts were linked.
+        local_psaelmsync_link_oauth2_login($user);
+
         // Enrol the user in the course.
         $enrol = enrol_get_plugin('manual');
         if ($enrol) {
@@ -536,6 +599,7 @@ function create_user($firstname, $lastname, $email, $guid) {
     $user->timemodified = time();
 
     $user->id = user_create_user($user, true, false);
+    local_psaelmsync_link_oauth2_login($user);
 
     return $user;
 }

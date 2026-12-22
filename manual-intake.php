@@ -218,6 +218,7 @@ function create_new_user_local($useremail, $firstname, $lastname, $userguid) {
     $user->timemodified = time();
 
     $user->id = user_create_user($user, true, false);
+    local_psaelmsync_link_oauth2_login($user);
 
     return $user;
 }
@@ -280,10 +281,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['process'])) {
                 );
 
                 if (!$user) {
-                    $useremailcheck = $DB->get_record(
-                        'user',
-                        ['email' => $useremail]
-                    );
+                    $useremailcheck = local_psaelmsync_find_user_by_email($useremail);
                     if ($useremailcheck) {
                         $feedback = "Failed to create user."
                             . " An account with email "
@@ -308,10 +306,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['process'])) {
                     $feedback = "Email mismatch: Moodle has '"
                         . s($user->email) . "' but CData has '"
                         . s($useremail) . "'. ";
-                    $useremailcheck = $DB->get_record(
-                        'user',
-                        ['email' => $useremail]
-                    );
+                    $useremailcheck = local_psaelmsync_find_user_by_email($useremail);
                     if ($useremailcheck) {
                         $feedback .= "Another account exists"
                             . " with the CData email: ";

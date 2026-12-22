@@ -163,9 +163,10 @@ if (!empty($search)) {
         $conditions[] = $DB->sql_like('user_lastname', ':search4', false);
         $conditions[] = $DB->sql_like('user_guid', ':search5', false);
         $conditions[] = $DB->sql_like('user_email', ':search6', false);
-        $conditions[] = $DB->sql_like('elm_enrolment_id', ':search7', false);
+        // The two id columns are integers: Postgres has no LIKE on integers, so match their text form.
+        $conditions[] = $DB->sql_like($DB->sql_cast_to_char('elm_enrolment_id'), ':search7', false);
         $conditions[] = $DB->sql_like('action', ':search8', false);
-        $conditions[] = $DB->sql_like('person_id', ':search9', false);
+        $conditions[] = $DB->sql_like($DB->sql_cast_to_char('person_id'), ':search9', false);
         $params['search1'] = "%$search%";
         $params['search2'] = "%$search%";
         $params['search3'] = "%$search%";
